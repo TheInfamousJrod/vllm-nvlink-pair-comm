@@ -183,8 +183,9 @@ Confirm in startup logs:
 
 ---
 
-## Companion Toolkit
-- Running `thinkingmachines/Inkling-2-Mini` on RTX 3090 / SM86 (with or without NVLink)? See the companion lossless tuning repo: [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning).
+## Companion Toolkits
+- **Inkling-2-Mini on RTX 3090 / SM86 (NVLink-agnostic):** [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning)
+- **Honest end-to-end vLLM speed + quality benchmark suite (any GPU & model):** [`TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests`](https://github.com/TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests)
 
 ## License
 Apache 2.0 (matches vLLM).
