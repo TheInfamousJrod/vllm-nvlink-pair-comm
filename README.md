@@ -6,6 +6,8 @@ Works with **any vLLM model** (Qwen, DeepSeek, Nemotron, Llama, Gemma, Mistral, 
 - **NVLink-Pair Mode (`TP4-HIERAR v3` & `TP2-NVLink4 v1`):** for `4× RTX 3090 / A6000 / A5000` wired as two NVLink pairs over PCIe, or `2×` NVLink-bridged GPUs.
 - **Pure-PCIe Mode (`PCIe-CE v1`, ZERO NVLink / ZERO P2P required):** for bridgeless `2×`, `4×`, or `8×` **RTX 3090, RTX 4090, RTX 5090**, or any PCIe Linux workstation running stock proprietary NVIDIA drivers. Automatically engages as a fallback if NVLink P2P isn't present, or enable directly with `VLLM_PCIE_COMM=1`.
 
+> **Full Interactive Benchmark Report:** [View end-to-end charts, 3.65 GB/s PCIe hardware discovery, and raw vLLM audit logs](https://theinfamousjrod.github.io/inkling2-sm86-lossless-tuning/)
+
 ---
 
 ## Why This Exists (The 3.65 GB/s Ampere PCIe Discovery)
