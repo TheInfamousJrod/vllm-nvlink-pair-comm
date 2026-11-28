@@ -1,22 +1,24 @@
 # vllm-nvlink-pair-comm
 
-**Pure user-space CUDA AllReduce & AllGather for NVLink-paired PCIe workstations (`TP4` on 2× NVLink pairs & `TP2` on 1× NVLink pair) — up to `5.44×` faster than NCCL with ZERO kernel-driver patches.**
+**Pure user-space CUDA AllReduce & AllGather for NVLink-paired AND non-NVLink PCIe workstations (`TP2` / `TP4` / `TP8`) — up to `5.49×` faster than NCCL (with NVLink pairs) and up to `4.27×` faster than NCCL SHM (with ZERO NVLink) — with ZERO kernel-driver patches.**
 
-Works with **any vLLM model** (Llama, Qwen, DeepSeek, Mistral, Gemma, Inkling, etc.) on multi-GPU workstations where GPUs are bridged in NVLink pairs (e.g., `4× RTX 3090`, `4× RTX A6000`, `4× RTX A5000` on WRX80 / TRX40 / EPYC / Xeon motherboards, or `2×` NVLink-bridged cards).
+Works with **any vLLM model** (Qwen, DeepSeek, Nemotron, Llama, Gemma, Mistral, GLM, Inkling, etc.) across two modes:
+- **NVLink-Pair Mode (`TP4-HIERAR v3` & `TP2-NVLink4 v1`):** for `4× RTX 3090 / A6000 / A5000` wired as two NVLink pairs over PCIe, or `2×` NVLink-bridged GPUs.
+- **Pure-PCIe Mode (`PCIe-CE v1`, ZERO NVLink / ZERO P2P required):** for bridgeless `2×`, `4×`, or `8×` **RTX 3090, RTX 4090, RTX 5090**, or any PCIe Linux workstation running stock proprietary NVIDIA drivers. Automatically engages as a fallback if NVLink P2P isn't present, or enable directly with `VLLM_PCIE_COMM=1`.
 
 ---
 
-## Why This Exists (The 3.6 GB/s Ampere PCIe Discovery)
+## Why This Exists (The 3.65 GB/s Ampere PCIe Discovery)
 
-On consumer/workstation platforms with two NVLink pairs `(GPU 0 ↔ GPU 1)` and `(GPU 2 ↔ GPU 3)` communicating across PCIe without PCIe P2P (`P2P=False` cross-pair):
-1. Stock NCCL treats the 4-GPU topology conservatively over PCIe/SHM, taking **`~62 µs`** for a 36 KB decode AllReduce and **`15.6 ms`** for a 37.7 MB prefill AllReduce.
-2. Installing out-of-tree `open-gpu-kernel-modules` P2P patches breaks easily on new Linux kernels (`6.12+` / `7.0+`) and conflicts with proprietary NVIDIA drivers or `gpu-unlock` setups.
-3. Even worse, naive custom CUDA kernels that write to mapped host memory via SM zero-copy stores hit an Ampere GA102 hardware ceiling of **`3.6 GB/s` D2H** across *all* PTX store cache modes (`default`, `st.cs`, `st.wt`, write-combined), whereas Ampere's hardware **Copy Engines (`cudaMemcpyAsync`) run at `19.4 GB/s` D2H + `26.1 GB/s` H2D (`28.8 GB/s` full-duplex bidir per GPU!)** — over **5× faster**!
+On consumer/workstation platforms without full-mesh NVSwitch or PCIe P2P:
+1. Stock NCCL falls back conservatively over PCIe/SHM, taking **`~36–62 µs`** for a 36 KB decode AllReduce and **`10.2–15.6 ms`** for a 37.7 MB prefill AllReduce.
+2. Installing out-of-tree `open-gpu-kernel-modules` PCIe P2P patches breaks easily on newer Linux kernels (`6.12+` / `7.0+`) and conflicts with proprietary NVIDIA drivers or `gpu-unlock` setups.
+3. Naive custom CUDA kernels that write to mapped host memory via SM zero-copy stores hit an Ampere GA102 hardware ceiling of **`3.65 GB/s` D2H** across *all* PTX store cache modes (`default`, `st.cs`, `st.wt`, write-combined), whereas Ampere's hardware **Copy Engines (`cudaMemcpyAsync`) run at `19.4 GB/s` D2H + `26.1 GB/s` H2D (`28.8 GB/s` full-duplex bidir per GPU!)** — over **5× faster**!
 
-`vllm-nvlink-pair-comm` exploits the exact hardware physics of NVLink-paired workstations in **100% pure user-space CUDA**:
+`vllm-nvlink-pair-comm` exploits these exact hardware physics in **100% pure user-space CUDA**:
 
 ```text
-TP4-HIERAR v3 Architecture:
+1) NVLink-Pair Mode (TP4-HIERAR v3 & TP2-NVLink4 v1):
 ┌───────────────────────────┐            ┌───────────────────────────┐
 │   Pair A: GPU 0 ══NVLink══ GPU 1 │     │   Pair B: GPU 2 ══NVLink══ GPU 3 │
 └──────────┬─────────────┬──┘            └──┬─────────────┬──────────┘
@@ -29,27 +31,30 @@ TP4-HIERAR v3 Architecture:
   Stage 1: Direct NVLink push + LOCAL-VRAM flag poll (halves PCIe payload 36KB → 18KB!)
   Stage 2: Dual-link cross-pair /dev/shm exchange (GPU0↔GPU2, GPU1↔GPU3 in parallel!)
   Stage 3: Register-cached sum + direct NVLink push broadcast (4-rank bit-exact!)
-
 • Prefill AR (> 262 KB .. 40 MB) — Hier4-CE:
-  Stage 1: Intra-pair NVLink reduce-scatter (each GPU owns half the tensor)
-  Stage 2: Chunk-pipelined Full-Duplex Copy-Engine DMA (s_d2h + s_h2d @ 28.8 GB/s bidir!)
-  Stage 3: Intra-pair NVLink all-gather broadcast (5.39× faster than NCCL!)
-
+  Intra-pair NVLink reduce-scatter → chunk-pipelined Full-Duplex Copy-Engine DMA → NVLink broadcast!
 • Logits AllGather (262 KB .. 16 MB) — AllGather-CE:
   Full-duplex DMA D2H+H2D overlapped simultaneously with intra-pair NVLink push!
+• TP2-NVLink4 v1:
+  Single-shot direct NVLink peer push + LOCAL-VRAM flag poll for BOTH AllReduce & AllGather!
 
-• TP2-NVLink4 v1 (2× NVLink-bridged GPUs):
-  Single-shot direct NVLink peer push + LOCAL-VRAM flag poll for BOTH AllReduce & AllGather
-  (zero remote polling traffic, 2-rank bit-exact, 100% CUDA-Graph safe!).
+2) Pure-PCIe Mode (PCIe-CE v1 — ZERO NVLink, ZERO P2P, TP2 / TP4 / TP8):
+• Decode AR (≤ 192 KB TP2 / ≤ 262 KB TP4, CUDA-Graph Safe):
+  Direct SM writes to double-buffered pinned /dev/shm + per-block PTX st.release.sys/ld.acquire.sys
+  + full-speed PCIe H2D read & strict rank-ordered FP32 accumulation (bit-exact, 0 CPU proxy threads).
+• Prefill AR (> threshold .. 40 MB) & Large AllGather (> 128 KB .. 16 MB):
+  TP2: 1-stage chunk-pipelined full-duplex CE-DMA (hits ~95% of Gen4 x16 bidir line rate!).
+  TP4/TP8: 2-stage rotated chunk-pipelined full-duplex CE-DMA Reduce-Scatter + AllGather
+  (40% less PCIe & host-RAM traffic than all-to-all; strictly rank-ordered FP32 bit-exact).
 ```
 
-> **Critical Implementation Detail:** All IPC buffers are carved from a **single raw `cudaMalloc`** (`alloc_ipc_raw`) at 4 KB-aligned offsets. This completely avoids PyTorch's caching-allocator `cudaIpcGetMemHandle` sub-allocation aliasing bug.
+> **Critical Implementation Detail:** All NVLink IPC buffers are carved from a **single raw `cudaMalloc`** (`alloc_ipc_raw`) at 4 KB-aligned offsets, completely avoiding PyTorch's caching-allocator `cudaIpcGetMemHandle` sub-allocation aliasing bug. Pure-PCIe mode uses zero IPC handles at all.
 
 ---
 
-## Verified Benchmarks (RTX 3090 NVLink4 on ASUS WRX80E-SAGE, PCIe Gen4, `iommu=pt`)
+## Verified Benchmarks (RTX 3090 on ASUS WRX80E-SAGE, PCIe Gen4 x16, `iommu=pt`)
 
-### TP4 (`4× RTX 3090`, 2× NVLink4 pairs over PCIe)
+### 1. NVLink-Paired TP4 (`4× RTX 3090`, 2× NVLink4 pairs over PCIe)
 
 | Collective & Payload | Stock NCCL | `TP4-HIERAR v3` | Speedup | Exactness & CG |
 |---|---:|---:|---:|---|
@@ -62,7 +67,7 @@ TP4-HIERAR v3 Architecture:
 | AllGather `1.61 MB` fp32 (`lm_head c1`) | `767.7 µs` | **`289.6 µs`** (`AllGather-CE` DMA) | **2.65×** | Bit-exact |
 | AllGather `6.43 MB` fp32 (`lm_head c4`) | `3,151.5 µs` | **`1,092.7 µs`** (`AllGather-CE` DMA) | **2.88×** | Bit-exact |
 
-### TP2 (`2× RTX 3090`, 1× NVLink4 pair)
+### 2. NVLink-Paired TP2 (`2× RTX 3090`, 1× NVLink4 pair)
 
 | Collective & Payload | Stock NCCL | `TP2-NVLink4 v1` | Speedup | Exactness & CG |
 |---|---:|---:|---:|---|
@@ -73,15 +78,49 @@ TP4-HIERAR v3 Architecture:
 | AllGather `200 KB` bf16 | `36.6 µs` | **`9.7 µs`** (`TP2-AG b=32`) | **3.77×** | Bit-exact · CG safe |
 | AllGather `3.22 MB` fp32 | `114.1 µs` | **`83.7 µs`** (`TP2-AG b=64`) | **1.36×** | Bit-exact |
 
+### 3. Pure-PCIe TP2 (`2× RTX 3090`, ZERO NVLink / ZERO P2P, vs. NCCL SHM)
+
+| Collective & Payload | NCCL SHM (`P2P=0`) | `PCIe-CE v1` | Speedup | Exactness & CG |
+|---|---:|---:|---:|---|
+| Decode AllReduce `36 KB` (`c1`) | `35.9 µs` | **`18.9 µs`** (`SM b=4`) | **1.90×** | 2-rank bit-exact · 5/5 CG |
+| Decode AllReduce `72 KB` (`c2`) | `39.0 µs` | **`30.7 µs`** (`SM b=4`) | **1.27×** | 2-rank bit-exact · 5/5 CG |
+| Decode AllReduce `144 KB` (`c4`) | `69.9 µs` | **`53.1 µs`** (`SM b=4`) | **1.32×** | 2-rank bit-exact · 5/5 CG |
+| Prefill AllReduce `512 KB` | `164.9 µs` | **`77.2 µs`** (`CE DMA`) | **2.14×** | 2-rank bit-exact |
+| Prefill AllReduce `2.0 MB` | `575.7 µs` | **`215.8 µs`** (`CE DMA`) | **2.67×** | 2-rank bit-exact |
+| Prefill AllReduce `18.8 MB` (`4K`) | `5,101.9 µs` | **`1,407.0 µs`** (`CE DMA`) | **3.63×** | 2-rank bit-exact |
+| Prefill AllReduce `37.7 MB` (`8K`) | `10,164.5 µs` | **`2,714.0 µs`** (`CE DMA`) | **3.75×** | 2-rank bit-exact |
+| AllGather `200 KB` bf16 | `81.9 µs` | **`37.6 µs`** (`AG-CE`) | **2.18×** | Bit-exact · CG safe |
+| AllGather `3.22 MB` fp32 (`lm_head c1`) | `996.2 µs` | **`280.6 µs`** (`AG-CE`) | **3.55×** | Bit-exact |
+| AllGather `12.9 MB` fp32 (`lm_head c4`) | `4,038.5 µs` | **`946.1 µs`** (`AG-CE`) | **4.27×** | Bit-exact |
+
+### 4. Pure-PCIe TP4 (`4× RTX 3090`, ZERO NVLink / ZERO P2P, vs. NCCL SHM)
+
+| Collective & Payload | NCCL SHM (`P2P=0`) | `PCIe-CE v1` | Speedup | Exactness & CG |
+|---|---:|---:|---:|---|
+| Decode AllReduce `36 KB` (`c1`) | `39.7 µs` | **`25.0 µs`** (`SM b=8`) | **1.59×** | 4-rank bit-exact · 5/5 CG |
+| Decode AllReduce `72 KB` (`c2`) | `46.0 µs` | **`38.1 µs`** (`SM b=8`) | **1.21×** | 4-rank bit-exact · 5/5 CG |
+| Decode AllReduce `144 KB` (`c4`) | `80.7 µs` | **`66.0 µs`** (`SM b=8`) | **1.22×** | 4-rank bit-exact · 5/5 CG |
+| Prefill AllReduce `512 KB` | `241.9 µs` | **`156.5 µs`** (`RS+AG CE`) | **1.54×** | 4-rank bit-exact |
+| Prefill AllReduce `2.0 MB` | `795.8 µs` | **`406.4 µs`** (`RS+AG CE`) | **1.96×** | 4-rank bit-exact |
+| Prefill AllReduce `18.8 MB` (`4K`) | `7,688.9 µs` | **`2,737.9 µs`** (`RS+AG CE`) | **2.81×** | 4-rank bit-exact |
+| Prefill AllReduce `37.7 MB` (`8K`) | `15,402.7 µs` | **`5,169.8 µs`** (`RS+AG CE`) | **2.98×** | 4-rank bit-exact |
+| AllGather `100 KB` bf16 (CUDA Graph) | `112.5 µs` | **`53.5 µs`** (`AG-SM`) | **2.10×** | Bit-exact · CG safe |
+| AllGather `1.61 MB` fp32 (`lm_head c1`) | `1,367.2 µs` | **`391.0 µs`** (`AG-CE`) | **3.50×** | Bit-exact |
+| AllGather `6.43 MB` fp32 (`lm_head c4`) | `5,536.6 µs` | **`1,471.7 µs`** (`AG-CE`) | **3.76×** | Bit-exact |
+
+*(Note on Pure-PCIe TP4+ scaling: large CE-DMA transfers saturate host DRAM bandwidth — 4–8 channel WRX80/EPYC/Xeon boards get the full ~3–4× speedup above; dual-channel desktop boards will be capped by system RAM bandwidth on 4+ GPUs, though still faster than NCCL SHM and full speed on 2 GPUs.)*
+
 ---
 
 ## Hardware Requirements & Topology Rules
 
-- **TP4 Mode (`VLLM_TP4_HIERAR=1`):** Order your `CUDA_VISIBLE_DEVICES` / Docker `--gpus` so that **ranks `(0, 1)` share an NVLink bridge** and **ranks `(2, 3)` share an NVLink bridge**. Check with `nvidia-smi topo -m` (`NV4` between pair members).
-- **TP2 Mode (`VLLM_TP2_NVLINK=1`):** Ranks `(0, 1)` must have P2P access (`NV4` / `NVLink` or `PIX`/`PHB` P2P).
+- **Tip for mixed-GPU hosts:** Always set `CUDA_DEVICE_ORDER=PCI_BUS_ID` so `CUDA_VISIBLE_DEVICES` matches `nvidia-smi` numbering.
+- **NVLink-Paired TP4 (`VLLM_TP4_HIERAR=1`):** Order `CUDA_VISIBLE_DEVICES` so ranks `(0, 1)` share an NVLink bridge and `(2, 3)` share an NVLink bridge (`NV4` in `nvidia-smi topo -m`). If pair P2P is absent, it automatically falls back to `PCIe-CE v1` (disable fallback with `VLLM_PCIE_FALLBACK=0`).
+- **NVLink-Paired TP2 (`VLLM_TP2_NVLINK=1`):** Ranks `(0, 1)` have NVLink or native P2P; automatically falls back to `PCIe-CE v1` if P2P is absent.
+- **Non-NVLink Pure-PCIe (`VLLM_PCIE_COMM=1`):** Works on **any** `2`, `4`, or `8` GPUs over PCIe (RTX 3090 / 4090 / 5090 / A5000 / A6000 / L40S) with zero bridges and zero P2P drivers!
 - **Host / Docker requirements:** `--ipc=host` and sufficient `/dev/shm` (`--shm-size 16g` recommended).
 - **Optional Linux host boost:** Add `iommu=pt pcie_aspm=off` to GRUB kernel parameters to eliminate AMD-Vi/Intel-VTd IOTLB translation overhead on DMA transfers (+1.4% to +7.3% extra DMA speed).
-- **CUDA Architectures:** Auto-detects compute capability via `torch.cuda.get_device_capability()` (compiles in ~20s once into `/root/.cache` and caches across restarts). Tested on SM86 (Ampere RTX 3090); works on SM80/SM86/SM89/SM90.
+- **CUDA Architectures:** Auto-detects compute capability via `torch.cuda.get_device_capability()` (compiles in ~20s once into `/root/.cache` and caches across restarts). Tested on SM86 (RTX 3090); works on SM80/SM86/SM89/SM90/SM120.
 
 ---
 
@@ -89,14 +128,19 @@ TP4-HIERAR v3 Architecture:
 
 ### 1. Verify your hardware & benchmark vs. NCCL
 ```bash
-# TP4 (order GPUs as PairA_0,PairA_1,PairB_0,PairB_1):
-CUDA_VISIBLE_DEVICES=0,5,7,8 python3 verify_comm.py --mode tp4
+# NVLink-paired TP4 (order GPUs as PairA_0,PairA_1,PairB_0,PairB_1):
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,5,7,8 python3 verify_comm.py --mode tp4
 
-# TP2 (single NVLink pair):
-CUDA_VISIBLE_DEVICES=1,6 python3 verify_comm.py --mode tp2
+# NVLink-paired TP2:
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1,6 python3 verify_comm.py --mode tp2
+
+# Non-NVLink Pure-PCIe TP2 or TP4 (RTX 3090 / 4090 / 5090 — zero bridges):
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,1 python3 verify_comm.py --mode tp2-pcie
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,1,2,3 python3 verify_comm.py --mode tp4-pcie
+# (Add --force-no-p2p if testing pure-PCIe mode on a machine that physically has NVLink bridges installed)
 ```
 
-### 2. Patch your vLLM install or overlay (~15 lines in `cuda_communicator.py`, reversible)
+### 2. Patch your vLLM install or overlay (reversible)
 ```bash
 python3 patch_vllm_comm.py --vllm-dir /path/to/vllm
 
@@ -106,7 +150,13 @@ python3 patch_vllm_comm.py --vllm-dir /path/to/vllm --revert
 
 ### 3. Enable via Environment Variables in `vllm serve`
 
-**For TP4 (2× NVLink pairs over PCIe):**
+**For non-NVLink Pure-PCIe rigs (`2×` / `4×` / `8×` RTX 3090, 4090, 5090):**
+```bash
+-e NCCL_IB_DISABLE=1 \
+-e VLLM_PCIE_COMM=1
+```
+
+**For TP4 with 2× NVLink pairs over PCIe:**
 ```bash
 -e NCCL_IB_DISABLE=1 \
 -e VLLM_TP4_HIERAR=1 \
@@ -121,19 +171,20 @@ python3 patch_vllm_comm.py --vllm-dir /path/to/vllm --revert
 -e VLLM_TP4_BLOCKS_AG=8
 ```
 
-**For TP2 (single NVLink pair):**
+**For TP2 with 1× NVLink pair:**
 ```bash
 -e VLLM_TP2_NVLINK=1
 ```
 
 Confirm in startup logs:
-- TP4: `Using ['TP4_HIERAR', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0'`
-- TP2: `Using ['TP2_NVLINK', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0'`
+- Pure-PCIe: `Using ['TP2_PCIE_CE', ...]` or `Using ['TP4_PCIE_CE', ...]`
+- NVLink TP4: `Using ['TP4_HIERAR', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0'`
+- NVLink TP2: `Using ['TP2_NVLINK', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0'`
 
 ---
 
 ## Companion Toolkit
-- Running `thinkingmachines/Inkling-2-Mini` on RTX 3090 / SM86? See the companion lossless tuning repo: [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning).
+- Running `thinkingmachines/Inkling-2-Mini` on RTX 3090 / SM86 (with or without NVLink)? See the companion lossless tuning repo: [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning).
 
 ## License
 Apache 2.0 (matches vLLM).
