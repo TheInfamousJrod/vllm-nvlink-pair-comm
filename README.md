@@ -112,6 +112,28 @@ On consumer/workstation platforms without full-mesh NVSwitch or PCIe P2P:
 
 *(Note on Pure-PCIe TP4+ scaling: large CE-DMA transfers saturate host DRAM bandwidth — 4–8 channel WRX80/EPYC/Xeon boards get the full ~3–4× speedup above; dual-channel desktop boards will be capped by system RAM bandwidth on 4+ GPUs, though still faster than NCCL SHM and full speed on 2 GPUs.)*
 
+### 5. Measured End-to-End vLLM Speedups (ZERO NVLink / ZERO P2P, `Inkling-2-Mini` on RTX 3090)
+
+Full end-to-end `vllm serve` A/B benchmarks on `thinkingmachines/Inkling-2-Mini` (`100%` weight-lossless, full BF16 KV cache, physical NVLink bridges completely bypassed via `NCCL_P2P_DISABLE=1` and `--disable-custom-all-reduce`, verified `Using ['PYNCCL']` vs. `Using ['TP4_PCIE_CE', 'PYNCCL']` / `Using ['TP2_PCIE_CE', 'PYNCCL']`, combined with [`inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning)):
+
+| Workload (ZERO NVLink / ZERO P2P) | Vanilla NCCL SHM | `PCIe-CE v1` + Lossless SM86 | End-to-End Gain | *(Ref: NVLink4 Prod)* |
+|---|---:|---:|---:|---:|
+| **4× RTX 3090 (TP4, 1M Ctx, 300 W)** | | | | |
+| 1k × 1 Decode / Stream (`ms/step`) | `231.9 tok/s` (`15.51 ms`) | **`290.5 tok/s`** (`12.31 ms`) | **+25.3%** (`-20.6%` step) | `327.9 tok/s` (`11.28 ms`) |
+| 1k × 4 Aggregate Output | `354.4 tok/s` | **`451.8 tok/s`** | **+27.5%** | `527.6 tok/s` |
+| 16K Cold Prefill (`TTFT`) | `4,116 tok/s` (`3.44 s`) | **`8,426 tok/s`** (`1.63 s`) | **2.05× (+104.7%)** | `10,903 tok/s` |
+| 128K Cold Prefill (`TTFT`) | `3,671 tok/s` (`36.1 s`) | **`7,621 tok/s`** (`17.2 s`) | **2.08×** | `9,419 tok/s` |
+| **1,008K (1M) Cold Prefill (`TTFT`)** | `1,884 tok/s` (`9m 12s`) | **`3,836 tok/s` (`4m 31s`)** | **2.04× (-4m 41s)** | `4,243 tok/s` (`4m 5s`) |
+| Warm 66K 2-Stream Aggregate | `37.9 tok/s` | **`70.6 tok/s`** | **+86.3%** | `87.0 tok/s` |
+| **2× RTX 3090 (TP2, 262K Ctx, 280 W)** | | | | |
+| 1k × 1 Decode / Stream (`ms/step`) | `184.8 tok/s` (`18.06 ms`) | **`216.7 tok/s`** (`15.51 ms`) | **+17.3%** (`-14.1%` step) | `242.9 tok/s` (`13.84 ms`) |
+| 1k × 2 Aggregate Output | `257.6 tok/s` | **`318.6 tok/s`** | **+23.7%** | `364.7 tok/s` |
+| 16K Cold Prefill (`TTFT`) | `4,686 tok/s` (`3.02 s`) | **`8,336 tok/s`** (`1.68 s`) | **1.78× (+77.9%)** | `9,655 tok/s` |
+| 240K Cold Prefill (`TTFT`) | `3,170 tok/s` (`77.7 s`) | **`5,341 tok/s`** (`46.5 s`) | **1.68× (-31.3 s)** | `5,808 tok/s` (`42.6 s`) |
+| Warm 65K 2-Stream Aggregate | `40.3 tok/s` | **`62.6 tok/s`** | **+55.3%** | `71.9 tok/s` |
+
+*(Quality gates 100% PASS on both zero-NVLink runs: `42/42` TP4 & `36/36` TP2 cold+warm recall up to 1M/240K, `14/14` goldens, `4/4` agentic checks. Inspect the raw HTML receipts: [TP4 Non-NVLink](https://theinfamousjrod.github.io/inkling2-sm86-lossless-tuning/tp4-non-nvlink-300w-bench-report.html) | [TP2 Non-NVLink](https://theinfamousjrod.github.io/inkling2-sm86-lossless-tuning/tp2-non-nvlink-280w-bench-report.html).)*
+
 ---
 
 ## Hardware Requirements & Topology Rules
