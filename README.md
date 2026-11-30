@@ -213,7 +213,7 @@ Confirm in startup logs:
 - **Qwen3.8-27B on RTX 3090 / SM86 (4x BF16 & 2x FP8 up to 329.7 tok/s):** [`TheInfamousJrod/qwen38-27b-sm86-tuning`](https://github.com/TheInfamousJrod/qwen38-27b-sm86-tuning)
 - **Inkling-2-Mini on RTX 3090 / SM86 (NVLink-agnostic):** [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning)
 - **DFlash2 vLLM fixes & benchmarks:** [`TheInfamousJrod/inkling2-dflash2-vllm`](https://github.com/TheInfamousJrod/inkling2-dflash2-vllm)
-- **Honest end-to-end vLLM speed + quality benchmark suite (any GPU & model):** [`TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests`](https://github.com/TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests)
+- **End-to-end vLLM speed + quality benchmark suite (any GPU & model):** [`TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests`](https://github.com/TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests)
 
 ## License
 Apache 2.0 (matches vLLM).
