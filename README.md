@@ -195,6 +195,8 @@ python3 patch_vllm_comm.py --vllm-dir /path/to/vllm --revert
 -e VLLM_TP4_BLOCKS_AG=8
 ```
 
+> **Important note for wide hidden-size models (`hidden_size >= 5120`, e.g. `Qwen/Qwen3.8-27B`):** Set `VLLM_TP4_HIER_CE=0` and `VLLM_TP4_AG_CE=0` while keeping `VLLM_TP4_HIERAR=1`, `VLLM_TP4_HIER2SM=1`, and `VLLM_TP4_BLOCKS_H2SM=2`. On `H=5120`, concurrent decode batches (`c=4`) and prefills above `262 KB` hit a payload corruption bug in `Hier4-CE` / `AllGather-CE`; disabling CE-DMA keeps `Hier2Sm-PushReg` fast (`21.5 us/call`) and 100% lossless across concurrency and 228K+ context.
+
 **For TP2 with 1× NVLink pair:**
 ```bash
 -e VLLM_TP2_NVLINK=1
@@ -208,7 +210,9 @@ Confirm in startup logs:
 ---
 
 ## Companion Toolkits
+- **Qwen3.8-27B on RTX 3090 / SM86 (4x BF16 & 2x FP8 up to 329.7 tok/s):** [`TheInfamousJrod/qwen38-27b-sm86-tuning`](https://github.com/TheInfamousJrod/qwen38-27b-sm86-tuning)
 - **Inkling-2-Mini on RTX 3090 / SM86 (NVLink-agnostic):** [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning)
+- **DFlash2 vLLM fixes & benchmarks:** [`TheInfamousJrod/inkling2-dflash2-vllm`](https://github.com/TheInfamousJrod/inkling2-dflash2-vllm)
 - **Honest end-to-end vLLM speed + quality benchmark suite (any GPU & model):** [`TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests`](https://github.com/TheInfamousJrod/vllm-honest-bench-speed-and-quality-tests)
 
 ## License
