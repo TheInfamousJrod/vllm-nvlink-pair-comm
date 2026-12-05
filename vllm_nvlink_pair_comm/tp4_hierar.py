@@ -645,12 +645,14 @@ void enable_p2p(int64_t, int64_t);
 _MOD = None
 
 
-def _ext(clear_lock: bool = False):
+def _ext(clear_lock: bool = False, tag: str = ""):
     global _MOD
     if _MOD is None:
         maj, min_ = torch.cuda.get_device_capability()
         os.environ["TORCH_CUDA_ARCH_LIST"] = f"{maj}.{min_}"
         bdir = os.environ.get("HOSTAR_BUILD_DIR", "/root/.cache/tp4_hierar_v3_build")
+        if tag:
+            bdir = f"{bdir}_{tag}"
         os.makedirs(bdir, exist_ok=True)
         if clear_lock:
             try:
@@ -707,17 +709,22 @@ class TP4HierAllReduce:
         self.enable_ag = os.environ.get("VLLM_TP4_AG", "1") == "1"
         self.enable_ag_ce = os.environ.get("VLLM_TP4_AG_CE", "1") == "1"
 
+        dev_idx = device.index if device.index is not None else torch.cuda.current_device()
+        devs = [None] * 4
+        dist.all_gather_object(devs, dev_idx, group=group)
+        peer_dev_idx = devs[self.pair_peer]
+        stage_tag = "g" + "_".join(str(d) for d in sorted(devs))
+
         if rank == 0:
-            ext = _ext(clear_lock=True)
+            ext = _ext(clear_lock=True, tag=stage_tag)
         dist.barrier(group=group)
         if rank != 0:
-            ext = _ext(clear_lock=False)
+            ext = _ext(clear_lock=False, tag=stage_tag)
         dist.barrier(group=group)
 
-        dev_idx = device.index if device.index is not None else torch.cuda.current_device()
-        self.has_pair_p2p = bool(torch.cuda.can_device_access_peer(dev_idx, self.pair_peer))
+        self.has_pair_p2p = bool(torch.cuda.can_device_access_peer(dev_idx, peer_dev_idx))
         if self.has_pair_p2p:
-            ext.enable_p2p(dev_idx, self.pair_peer)
+            ext.enable_p2p(dev_idx, peer_dev_idx)
 
         tag = [f"tp4_v3_{os.getpid()}_{rank}"]
         tags = [None] * 4

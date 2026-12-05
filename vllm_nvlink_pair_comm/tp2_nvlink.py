@@ -1,6 +1,6 @@
 """TP2-NVLink4: Ultra-low-latency 1-Shot Push AllReduce & AllGather for NVLink-paired TP2 GPUs.
 
-Built for 2x NVLink4 RTX 3090 (e.g. wren-worker GPUs 1<->6):
+Built for 2x NVLink4 RTX 3090 (single pair or multi-stage TP=2 x PP=N):
   - AllReduce (36KB..40MB): Direct NVLink4 push into peer VRAM + local-VRAM flag poll + FP32 rank-ordered add.
     * 36 KB (c1): 6.9 us (5.44x vs NCCL 37.4 us), 2-rank bit-exact, 100% CUDA-Graph safe!
     * 18.8 MB (4K prefill): 442 us (1.16x vs NCCL 511 us)
@@ -248,12 +248,14 @@ void enable_p2p(int64_t, int64_t);
 _MOD = None
 
 
-def _ext(clear_lock: bool = False):
+def _ext(clear_lock: bool = False, tag: str = ""):
     global _MOD
     if _MOD is None:
         maj, min_ = torch.cuda.get_device_capability()
         os.environ["TORCH_CUDA_ARCH_LIST"] = f"{maj}.{min_}"
         bdir = os.environ.get("TP2NVL_BUILD_DIR", "/root/.cache/tp2_nvlink_v1_build")
+        if tag:
+            bdir = f"{bdir}_{tag}"
         os.makedirs(bdir, exist_ok=True)
         if clear_lock:
             try:
@@ -288,17 +290,22 @@ class TP2NVLinkComm:
         self.enable_ar = os.environ.get("VLLM_TP2_NVL_AR", "1") == "1"
         self.enable_ag = os.environ.get("VLLM_TP2_NVL_AG", "1") == "1"
 
+        dev_idx = device.index if device.index is not None else torch.cuda.current_device()
+        devs = [None, None]
+        dist.all_gather_object(devs, dev_idx, group=group)
+        peer_dev_idx = devs[self.peer]
+        stage_tag = f"g{min(devs)}_{max(devs)}"
+
         if rank == 0:
-            ext = _ext(clear_lock=True)
+            ext = _ext(clear_lock=True, tag=stage_tag)
         dist.barrier(group=group)
         if rank != 0:
-            ext = _ext(clear_lock=False)
+            ext = _ext(clear_lock=False, tag=stage_tag)
         dist.barrier(group=group)
 
-        dev_idx = device.index if device.index is not None else torch.cuda.current_device()
-        self.has_p2p = bool(torch.cuda.can_device_access_peer(dev_idx, self.peer))
+        self.has_p2p = bool(torch.cuda.can_device_access_peer(dev_idx, peer_dev_idx))
         if self.has_p2p:
-            ext.enable_p2p(dev_idx, self.peer)
+            ext.enable_p2p(dev_idx, peer_dev_idx)
 
         self.seq_ar_sm = torch.zeros(128, dtype=torch.int32, device=device)
         self.seq_ar_lg = torch.zeros(128, dtype=torch.int32, device=device)

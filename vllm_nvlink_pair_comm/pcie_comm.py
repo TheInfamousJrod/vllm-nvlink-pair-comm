@@ -627,12 +627,14 @@ void run_pcie_ag_ce(torch::Tensor, torch::Tensor, int64_t, int64_t, int64_t, int
 _MOD = None
 
 
-def _ext(clear_lock: bool = False):
+def _ext(clear_lock: bool = False, tag: str = ""):
     global _MOD
     if _MOD is None:
         maj, min_ = torch.cuda.get_device_capability()
         os.environ["TORCH_CUDA_ARCH_LIST"] = f"{maj}.{min_}"
         bdir = os.environ.get("PCIECE_BUILD_DIR", "/root/.cache/pcie_ce_v1_build")
+        if tag:
+            bdir = f"{bdir}_{tag}"
         os.makedirs(bdir, exist_ok=True)
         if clear_lock:
             try:
@@ -686,11 +688,16 @@ class PCIeCEComm:
         self.blocks_ar_sm = int(os.environ.get("VLLM_PCIE_BLOCKS_AR_SM", default_blocks_ar))
         self.blocks_ag_sm = int(os.environ.get("VLLM_PCIE_BLOCKS_AG_SM", "8"))
 
+        dev_idx = device.index if device.index is not None else torch.cuda.current_device()
+        devs = [None] * world_size
+        dist.all_gather_object(devs, dev_idx, group=group)
+        stage_tag = "g" + "_".join(str(d) for d in sorted(devs))
+
         if rank == 0:
-            _ext(clear_lock=True)
+            _ext(clear_lock=True, tag=stage_tag)
         dist.barrier(group=group)
         if rank != 0:
-            _ext(clear_lock=False)
+            _ext(clear_lock=False, tag=stage_tag)
         dist.barrier(group=group)
 
         tag = [f"pcie_ce_v1_{os.getpid()}_{rank}"]
