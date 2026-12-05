@@ -211,7 +211,10 @@ Confirm in startup logs:
 
 ---
 
-## Companion Toolkits
+## Companion Toolkits & Mirrors
+- **Interactive Hardware x Model Benchmark Hub:** [GitHub Repo](https://github.com/TheInfamousJrod/local-llm-hardware-benchmarks) | [Live GitHub Pages](https://theinfamousjrod.github.io/local-llm-hardware-benchmarks/) | [Live HF Space](https://huggingface.co/spaces/ronburgundyswanson/local-llm-hardware-benchmarks) | [HF Benchmark Dataset](https://huggingface.co/datasets/ronburgundyswanson/local-llm-hardware-benchmarks-data)
+- **Hugging Face Mirror & Collection:** [`ronburgundyswanson/vllm-nvlink-pair-comm`](https://huggingface.co/datasets/ronburgundyswanson/vllm-nvlink-pair-comm) | [Full Toolkit Collection](https://huggingface.co/collections/ronburgundyswanson/local-llm-hardware-benchmarks-and-vllm-tuning-toolkits-6b1474aa4df96aab3c8ed7f6)
+- **Qwen4-35B-A3B SM86 & SM120 tuning (`1x/2x/4x/6x RTX 3090` & `1x RTX 5090`):** [`TheInfamousJrod/qwen4-35b-a3b-sm86-sm120-tuning`](https://github.com/TheInfamousJrod/qwen4-35b-a3b-sm86-sm120-tuning)
 - **Qwen3.8-27B on RTX 3090 / SM86 (4x BF16 & 2x FP8 up to 329.7 tok/s):** [`TheInfamousJrod/qwen38-27b-sm86-tuning`](https://github.com/TheInfamousJrod/qwen38-27b-sm86-tuning)
 - **Inkling-2-Mini on RTX 3090 / SM86 (NVLink-agnostic):** [`TheInfamousJrod/inkling2-sm86-lossless-tuning`](https://github.com/TheInfamousJrod/inkling2-sm86-lossless-tuning)
 - **DFlash2 vLLM fixes & benchmarks:** [`TheInfamousJrod/inkling2-dflash2-vllm`](https://github.com/TheInfamousJrod/inkling2-dflash2-vllm)
