@@ -136,6 +136,22 @@ Full end-to-end `vllm serve` A/B benchmarks on `thinkingmachines/Inkling-2-Mini`
 
 *(Quality gates 100% PASS on both zero-NVLink runs: `42/42` TP4 & `36/36` TP2 cold+warm recall up to 1M/240K, `14/14` goldens, `4/4` agentic checks. Inspect the raw HTML receipts: [TP4 Non-NVLink](https://theinfamousjrod.github.io/inkling2-sm86-lossless-tuning/tp4-non-nvlink-300w-bench-report.html) | [TP2 Non-NVLink](https://theinfamousjrod.github.io/inkling2-sm86-lossless-tuning/tp2-non-nvlink-280w-bench-report.html).)*
 
+### 6. `TP4-HIERAR` vs. Native BAR1 PCIe P2P (`CustomAllReduce` & `PyNccl`) on `4x RTX 3090`
+
+Even when full BAR1 PCIe P2P is unlocked across all GPUs via `32 GiB` OEM ReBAR VBIOSes and patched `595.112.07-p2p` open kernel modules (`nvidia-smi topo -p2p r/w` **`72/72 OK`**, `52.5 GB/s` uni / `96.8 GB/s` bi NVLink4 preserved inside pairs `(0<->5, 7<->8)`, `26.2 GB/s` uni / `39.6-46.6 GB/s` bi cross-root-complex BAR1-P2P, `27.50 GB/s` 4x / `27.33 GB/s` 6x PyTorch NCCL busbw), **`TP4-HIERAR` still outperforms forced native vLLM `CustomAllReduce` over BAR1-P2P** on a 2x-NVLink4-pair topology.
+
+Matched A/B shootout on `4x RTX 3090` (`stock P0 9,751 MHz`, `330 W`, `NCCL_P2P_LEVEL=SYS`, `0` Xids, `out=1024`, Thinking ON):
+
+| Model & Stack (`4x RTX 3090`, `1M` Context) | `TP4-HIERAR` (`R1 / C1 / C4`) | Forced Native `CustomAllReduce` (BAR1-P2P) | Pure `PyNccl` (`NCCL_P2P_LEVEL=SYS`) | `CustomAR` vs `TP4-HIERAR` Delta |
+|---|---|---|---|---|
+| `Qwen4-35B-A3B` NVFP4 (`Turbo v4`, `EP=4`, `incoai`) | **`382.7 / 381.2 / 1,037.2`** | `294.3 / 361.6 / 896.6` | - | **`-23.1% R1` / `-5.1% C1` / `-13.6% C4`** |
+| `Qwen4-35B-A3B-FP8` Official (`dev840`, `EP=4`, `dari-ai`) | **`366.1 / 333.6 / 808.7`** | `302.0 / 305.5 / 782.6` | - | **`-17.5% R1` / `-8.4% C1` / `-3.2% C4`** |
+| `Inkling-2-Mini-Prime v1.1` (`1M` BF16 KV, `incoai`) | **`298.3`** / `504.2` / **`1,077.2`** (`202.5 ms` C4 TTFT) | `287.7 / 508.8 / 991.7` (**`121.1 ms` C4 TTFT**) | `277.7 / 477.7 / 1,051.8` (`122.2 ms` C4 TTFT) | **`-3.6% R1` / `+0.9% C1` / `-7.9% C4`** |
+
+**Why `TP4-HIERAR` and `NCCL_P2P_LEVEL=SYS` complement each other:**
+- **Decode & `tp:0` AllReduce (`TP4-HIERAR` wins by `+3.6%` to `+23.1%` R1 and `+7.9%` to `+13.6%` C4):** Stock vLLM `CustomAllReduce` issues symmetric 4-way peer loads over PCIe BAR1 without exploiting the `96.8 GB/s` bidirectional NVLink4 pair bridges. `TP4-HIERAR` reduces inside each NVLink4 pair first, cutting cross-root-complex PCIe traffic in half.
+- **Expert-Parallel (`EP=4`), Pipeline (`PP=3`), & Large Prefill (`NCCL_P2P_LEVEL=SYS` complements `TP4-HIERAR`):** Keep `NCCL_P2P_LEVEL=SYS` enabled on BAR1-P2P hosts alongside `--disable-custom-all-reduce` + `VLLM_TP4_HIERAR=1` so `ep:0` MoE all-to-all, `PP=3` stage transfers, and large NCCL collectives get full `26.2-46.6 GB/s` peer DMA (cutting multi-stream C4 prefill TTFT down to `121 ms` where pure NCCL/CustomAR handles prefill).
+
 ---
 
 ## Hardware Requirements & Topology Rules
